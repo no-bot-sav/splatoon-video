@@ -972,7 +972,11 @@ dialog#xmv[open]{display:flex;flex-direction:column}
 /* 閲覧モード(スマホ / 公開サイト)では、収集・まとめの編集など「書き込み」の操作を隠す */
 html.viewer .st>span:first-child{display:none}
 html.viewer #vclr{margin-left:6px}
-html.viewer #app-col main>div:first-child{display:none}
+html.viewer #app-col main>div:not(#vadd):not(.box){display:none}
+html.viewer #vurl{width:100%;margin-top:8px}
+html.viewer #vcfgb2{margin-left:6px}
+html.viewer #vcfg{max-width:min(92vw,520px)}
+html.viewer #vcfg input{width:100%}
 html.viewer #app-col main{display:block}
 html.viewer #addl,html.viewer #newl,html.viewer #priv,html.viewer #mkpl,html.viewer #rmv,html.viewer #tl,
 html.viewer #rvnew,html.viewer #rren,html.viewer #rdel,html.viewer #rmk,html.viewer #rsplit,html.viewer #rto,html.viewer #rcp,
@@ -1602,9 +1606,10 @@ $('#mix').onchange=upd;renderChips();upd();render();renderRev();SP.get.lists=fun
 </script>
 <script>
 /* ===== 閲覧モード(スマホ / GitHub Pages) =====
-   公開サイト(https)として開いたときは、保存フォルダの代わりに、同じ場所に置いた
+   公開サイト(https)として開いたときは、保存フォルダの代わりに、GitHubのリポジトリに置いた
    videos.json / lists.json / playlists.json を読み込んで表示する。
-   ・「視聴済み」「★」はこの端末の中だけに保存(公開データは書き換えない)
+   ・スマホで「視聴済み」「★」「動画の追加」をすると、まずこの端末に保存される
+   ・「同期設定」でGitHubのトークンを入れると、videos.json に自動で書き戻され、PCと共有される
    ・「データを読み込む」で、PCから持ってきたJSONを端末内に取り込むこともできる
    PCで localhost や file:// から開いたときは、これまでどおり保存フォルダを使う */
 (function(){
@@ -1613,67 +1618,213 @@ $('#mix').onchange=upd;renderChips();upd();render();renderRev();SP.get.lists=fun
   SP.viewer=V;
   if(!V)return;
   document.documentElement.classList.add('viewer');
-  var FILES=['videos.json','lists.json','playlists.json'],OVK='splacol_view_overlay_v1';
-  var remote={},imp=null,$=function(i){return document.getElementById(i)};
-  function overlay(){try{var o=JSON.parse(localStorage.getItem(OVK));if(o&&o.seen&&o.fav)return o}catch(e){}return{seen:{},fav:{}}}
-  function base(name){var s=imp&&imp[name.replace('.json','')]!==undefined?imp[name.replace('.json','')]:remote[name];return s===undefined?(name==='lists.json'?{}:[]):s}
-  function readData(name){
-    var d=base(name);
-    if(name!=='videos.json')return d;
-    var o=overlay();
-    return d.map(function(v){var c=Object.assign({},v);if(o.seen[v.id]!==undefined)c.seen=o.seen[v.id];if(o.fav[v.id]!==undefined)c.fav=o.fav[v.id];return c});
+  var FILES=['videos.json','lists.json','playlists.json'],OVK='splacol_view_overlay_v1',CFK='splacol_sync_v1';
+  var LS=localStorage,remote={},imp=null,syncT=0,syncing=false,lastErr='',$=function(i){return document.getElementById(i)};
+
+  /* ---- 同期の設定(リポジトリはURLから自動判定。トークンはこの端末にだけ保存) ---- */
+  function guess(){var m=location.hostname.match(/^([^.]+)\.github\.io$/);if(!m)return{owner:'',repo:''};
+    var seg=location.pathname.split('/').filter(Boolean)[0]||'';return{owner:m[1],repo:seg&&!/\.html?$/.test(seg)?seg:location.hostname}}
+  function cfg(){var c={};try{c=JSON.parse(LS.getItem(CFK))||{}}catch(e){}var g=guess();return{owner:c.owner||g.owner,repo:c.repo||g.repo,token:c.token||''}}
+  function setCfg(c){LS.setItem(CFK,JSON.stringify(c))}
+
+  /* ---- この端末だけの差分(追加した動画・視聴済み・★・題名の修正) ---- */
+  function ov(){var o={};try{o=JSON.parse(LS.getItem(OVK))||{}}catch(e){}
+    return{seen:o.seen||{},fav:o.fav||{},edit:o.edit||{},adds:Array.isArray(o.adds)?o.adds:[]}}
+  function putOv(o){LS.setItem(OVK,JSON.stringify(o))}
+  function pending(o){return o.adds.length+Object.keys(o.seen).length+Object.keys(o.fav).length+Object.keys(o.edit).length}
+  function applyOv(list,o){
+    var map={},out=[];
+    list.forEach(function(v){map[v.id]=1;out.push(Object.assign({},v))});
+    o.adds.forEach(function(v){if(!map[v.id]){map[v.id]=1;out.push(Object.assign({},v))}});
+    out.forEach(function(v){
+      if(o.seen[v.id]!==undefined)v.seen=o.seen[v.id];
+      if(o.fav[v.id]!==undefined)v.fav=o.fav[v.id];
+      if(o.edit[v.id])Object.assign(v,o.edit[v.id])});
+    return out;
   }
+  function has(name){var r=remote[name];return Array.isArray(r)?r.length>0:!!(r&&Object.keys(r).length)}
+  function baseOf(name){var k=name.replace('.json','');
+    if(has(name))return remote[name];
+    if(imp&&imp[k]!==undefined&&imp[k]!==null)return imp[k];
+    return name==='lists.json'?{}:[]}
+  function readData(name){var d=baseOf(name);return name==='videos.json'?applyOv(d,ov()):d}
   function saveData(name,text){
     if(name!=='videos.json')throw new Error('閲覧モードでは変更できません');
-    var W=JSON.parse(text),B={};base('videos.json').forEach(function(v){B[v.id]=v});
-    var o={seen:{},fav:{}};
-    W.forEach(function(v){var b=B[v.id]||{};
-      if(!!v.seen!==!!b.seen)o.seen[v.id]=!!v.seen;
-      if(!!v.fav!==!!b.fav)o.fav[v.id]=!!v.fav});
-    localStorage.setItem(OVK,JSON.stringify(o));
+    var W=JSON.parse(text),B={};baseOf('videos.json').forEach(function(v){B[v.id]=v});
+    var o=ov(),seen={},fav={},edit={},adds=[];
+    W.forEach(function(v){var b=B[v.id];
+      if(!b){adds.push(Object.assign({},v));return}
+      if(!!v.seen!==!!b.seen)seen[v.id]=!!v.seen;
+      if(!!v.fav!==!!b.fav)fav[v.id]=!!v.fav;
+      if(v.title!==b.title||v.ch!==b.ch)edit[v.id]={title:v.title,ch:v.ch}});
+    o.seen=seen;o.fav=fav;o.edit=edit;o.adds=adds;putOv(o);schedule();
   }
   function vfile(name){return{
     getFile:async function(){return{text:async function(){return JSON.stringify(readData(name))}}},
     createWritable:async function(){var buf='';return{write:async function(t){buf+=t},close:async function(){saveData(name,buf)}}}}}
   var vdir={name:'公開データ',
     queryPermission:async function(){return'granted'},requestPermission:async function(){return'granted'},
-    getFileHandle:async function(n,o){if(FILES.indexOf(n)>=0)return vfile(n);throw new DOMException('not found','NotFoundError')},
+    getFileHandle:async function(n){if(FILES.indexOf(n)>=0)return vfile(n);throw new DOMException('not found','NotFoundError')},
     getDirectoryHandle:async function(){throw new DOMException('not found','NotFoundError')}};
+
+  /* ---- GitHub API(リポジトリ直下のJSONを読み書き) ---- */
+  async function gh(path,o){
+    var c=cfg(),h={Accept:o&&o.raw?'application/vnd.github.raw+json':'application/vnd.github+json'};
+    if(c.token)h.Authorization='Bearer '+c.token;if(o&&o.body)h['Content-Type']='application/json';
+    return fetch('https://api.github.com/repos/'+c.owner+'/'+c.repo+'/contents/'+path,{method:(o&&o.method)||'GET',headers:h,body:o&&o.body?JSON.stringify(o.body):undefined,cache:'no-store'});
+  }
+  async function pull(name){
+    var r=await gh(name);if(r.status===404)return null;if(!r.ok)throw new Error('GitHubの読み込みに失敗('+r.status+')');
+    var m=await r.json(),data;
+    if(m.content&&m.encoding==='base64')data=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m.content.replace(/\n/g,'')),function(ch){return ch.charCodeAt(0)})));
+    else{var r2=await gh(name,{raw:true});if(!r2.ok)throw new Error('GitHubの読み込みに失敗('+r2.status+')');data=await r2.json()}
+    return{data:data,sha:m.sha};
+  }
+  function b64(s){var b=new TextEncoder().encode(s),r='';for(var i=0;i<b.length;i+=8192)r+=String.fromCharCode.apply(null,b.subarray(i,i+8192));return btoa(r)}
+  async function push(name,data,sha,msg){
+    var body={message:msg,content:b64(JSON.stringify(data))};if(sha)body.sha=sha;
+    var r=await gh(name,{method:'PUT',body:body});
+    if(r.status===409||r.status===422)return'conflict';
+    if(r.status===401||r.status===403||r.status===404)throw new Error('GitHubに書き込めません。トークンの権限(Contents: Read and write)とリポジトリ名を確認してください('+r.status+')');
+    if(!r.ok)throw new Error('GitHubへの書き込みに失敗('+r.status+')');
+    return(await r.json()).content.sha;
+  }
+  function needSync(){var o=ov();return pending(o)>0||(!has('videos.json')&&!!(imp&&imp.videos&&imp.videos.length))}
+  function schedule(){status();clearTimeout(syncT);if(cfg().token)syncT=setTimeout(sync,1500)}
+  async function sync(){
+    var c=cfg();if(!c.token||!c.owner||!c.repo||syncing)return;
+    syncing=true;status('GitHubと同期中…');
+    try{
+      for(var t=0;t<3;t++){
+        var o=ov(),cur=await pull('videos.json');
+        if(!pending(o)&&(cur||!(imp&&imp.videos&&imp.videos.length))){if(cur)remote['videos.json']=cur.data;break}
+        var out=cur?cur.data:((imp&&imp.videos)||[]);out=applyOv(out,o);
+        var res=await push('videos.json',out,cur&&cur.sha,'スマホから動画を更新(追加'+o.adds.length+'件)');
+        if(res==='conflict')continue;
+        remote['videos.json']=out;
+        var n=ov();
+        o.adds.forEach(function(v){n.adds=n.adds.filter(function(x){return x.id!==v.id})});
+        Object.keys(o.seen).forEach(function(k){if(n.seen[k]===o.seen[k])delete n.seen[k]});
+        Object.keys(o.fav).forEach(function(k){if(n.fav[k]===o.fav[k])delete n.fav[k]});
+        Object.keys(o.edit).forEach(function(k){if(JSON.stringify(n.edit[k])===JSON.stringify(o.edit[k]))delete n.edit[k]});
+        putOv(n);break;
+      }
+      /* リポジトリにまだ無い まとめ・再生リストは、読み込んだデータから最初の1回だけ作る */
+      for(var i=1;i<3;i++){var nm=FILES[i],k=nm.replace('.json','');
+        if(!has(nm)&&imp&&imp[k]&&(Array.isArray(imp[k])?imp[k].length:Object.keys(imp[k]).length)){
+          var ex=await pull(nm);if(!ex){var s=await push(nm,imp[k],null,'まとめ・再生リストを保存');if(s!=='conflict')remote[nm]=imp[k]}}}
+      lastErr='';
+    }catch(e){lastErr=e.message||String(e)}
+    syncing=false;status();
+    if(!lastErr&&pending(ov()))schedule();
+  }
+  function status(txt){
+    var c=cfg(),n=pending(ov()),fs=$('fs'),el=$('vsync'),cnt=SP.db?SP.db.size:0;
+    var src=has('videos.json')?(c.token?'GitHub':'公開データ'):imp?'読み込み済みデータ':'データなし';
+    if(fs){fs.textContent=src+'('+cnt+'件)';fs.className=cnt?'ok':'ng'}
+    var t=txt||(lastErr?'同期に失敗: '+lastErr:!c.token?'この端末だけに保存中'+(n?'(未同期'+n+'件)':'')+'。PCと共有するには「⚙ 同期設定」をしてください。':n?'未同期 '+n+'件(通信できると自動で送られます)':'GitHubと同期済み');
+    if(el){el.textContent=t;el.className='sub'+(lastErr?' ng':'')}
+  }
   async function loadRemote(){
-    for(var i=0;i<FILES.length;i++){
-      try{var r=await fetch(FILES[i],{cache:'no-store'});if(r.ok)remote[FILES[i]]=await r.json()}catch(e){}
-    }
+    var c=cfg(),api=!!(c.token&&c.owner&&c.repo);
+    for(var i=0;i<FILES.length;i++){var n=FILES[i];
+      if(api){try{var p=await pull(n);if(p)remote[n]=p.data;continue}catch(e){lastErr=e.message}}
+      try{var r=await fetch(n,{cache:'no-store'});if(r.ok)remote[n]=await r.json()}catch(e){}}
   }
   async function connect(){
-    await loadRemote();
-    try{imp=await SP.idb('get','vdata')||null}catch(e){imp=null}
-    await SP.connect(vdir);
-    var n=SP.db.size,fs=$('fs');
-    fs.textContent=(imp?'読み込み済みデータ':'公開データ')+'('+n+'件)';fs.className=n?'ok':'ng';
+    lastErr='';remote={};await loadRemote();
+    try{imp=(await SP.idb('get','vdata'))||null}catch(e){imp=null}
+    await SP.connect(vdir);status();
     var c=$('vclr');if(c)c.hidden=!imp;
-    var m=$('rmsg');if(!n&&m)m.textContent='動画データが見つかりません。公開サイトに videos.json があるか、「データを読み込む」から読み込んでください。';
+    var m=$('rmsg');if(!SP.db.size&&m)m.textContent='動画データがありません。「⚙ 同期設定」でGitHubとつなぐか、「データを読み込む」で videos.json を読み込んでください。スマホから動画を追加することもできます。';
+    if(cfg().token&&needSync())sync();
   }
-  function kind(x){
-    if(Array.isArray(x)){var f=x[0]||{};return f&&f.id&&f.title?'videos':(f.pid||f.url)&&!f.id?'playlists':x.length?'':'videos'}
-    return x&&typeof x==='object'?'lists':'';
+
+  /* ---- スマホから動画を追加(URLを貼り付け / 共有) ---- */
+  function idsIn(text){var out=[],seen={},re=/(?:youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([\w-]{11})/g,m;
+    while((m=re.exec(String(text||'')))){if(!seen[m[1]]){seen[m[1]]=1;out.push(m[1])}}return out}
+  async function meta(id){
+    var u='https://www.youtube.com/watch?v='+id;
+    var tries=['https://www.youtube.com/oembed?format=json&url='+encodeURIComponent(u),'https://noembed.com/embed?url='+encodeURIComponent(u)];
+    for(var i=0;i<tries.length;i++){
+      try{var c=new AbortController(),tm=setTimeout(function(){c.abort()},6000),r=await fetch(tries[i],{signal:c.signal});clearTimeout(tm);
+        if(r.ok){var j=await r.json();if(j&&j.title)return{title:j.title,ch:j.author_name||''}}}catch(e){}}
+    return null;
   }
+  async function addIds(list){
+    var add=0,dup=0,nt=0,stamp=new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
+    for(var i=0;i<list.length;i++){var id=list[i];
+      if(SP.db.has(id)){dup++;continue}
+      var m=await meta(id);if(!m)nt++;
+      SP.db.set(id,{id:id,title:m?m.title:'YouTube動画('+id+')',ch:m?m.ch:'',len:'',views:'',date:'',tags:['スマホで追加'],got:stamp});add++}
+    if(add){await SP.write('videos.json',JSON.stringify(Array.from(SP.db.values())));SP.onTab.col();status()}
+    return'追加 '+add+'件'+(dup?' ／ 登録済み '+dup+'件':'')+(nt?' ／ 題名を取得できなかった動画 '+nt+'件(再生すると題名が入ります)':'');
+  }
+
+  /* ---- 画面(追加ボックス・同期設定) ---- */
+  function ui(){
+    var main=document.querySelector('#app-col main'),box=document.createElement('div');box.id='vadd';
+    box.innerHTML='<div class="box"><b>動画を追加</b><div class="sub">YouTubeの動画のURLを貼り付けてください(複数OK・1行に1つ)。YouTubeアプリの「共有 → リンクをコピー」で取得できます。</div>'+
+      '<textarea id="vurl" rows="3" placeholder="https://youtu.be/..." aria-label="YouTubeのURL"></textarea>'+
+      '<div class="row"><button class="btn go" id="vgo" type="button">追加</button><button class="btn" id="vpaste" type="button">📋 貼り付け</button></div>'+
+      '<div class="sub" id="vmsg" role="status" aria-live="polite"></div><div class="sub" id="vsync"></div>'+
+      '<div class="row"><button class="btn mini" id="vcfgb" type="button">⚙ 同期設定</button></div></div>';
+    main.insertBefore(box,main.firstChild);
+    var d=document.createElement('dialog');d.id='vcfg';d.setAttribute('aria-label','同期設定');
+    d.innerHTML='<form method="dialog"><b>同期設定(スマホ ⇄ GitHub ⇄ PC)</b>'+
+      '<p class="sub" style="margin:6px 0 0">スマホで追加した動画や視聴済みの印を、GitHubのリポジトリ(videos.json)に自動で保存します。PCでは GitHub Desktop の Fetch / Pull で受け取れます。トークンはこの端末の中にだけ保存されます。</p>'+
+      '<div class="lb">リポジトリ(ユーザー名/リポジトリ名)</div><input id="vc-repo" placeholder="ユーザー名/リポジトリ名" autocapitalize="off" autocorrect="off">'+
+      '<div class="lb">アクセストークン</div><input id="vc-tok" type="password" autocomplete="off" placeholder="github_pat_...">'+
+      '<details style="margin-top:8px"><summary>トークンの作り方</summary><ol class="sub" style="margin:6px 0 0;padding-left:20px"><li>GitHubにログインし、右上のアイコン → Settings → 一番下の Developer settings → Personal access tokens → Fine-grained tokens → Generate new token</li><li>Repository access は「Only select repositories」で、このリポジトリだけを選ぶ</li><li>Permissions の Repository permissions で、Contents を「Read and write」にする</li><li>Generate token を押して表示されたトークン(github_pat_ で始まる)を、上の欄に貼り付ける</li></ol></details>'+
+      '<div class="row"><button type="button" class="btn go" id="vc-save">保存して接続を確認</button><button type="button" class="btn" id="vc-off">同期を解除</button><button class="btn ghost" value="x">閉じる</button></div>'+
+      '<div class="sub" id="vc-msg" role="status" aria-live="polite"></div></form>';
+    document.body.appendChild(d);
+    var go=$('vgo'),url=$('vurl'),msg=$('vmsg');
+    go.onclick=async function(){var ids=idsIn(url.value);if(!ids.length){msg.textContent='YouTubeの動画のURLが見つかりません。';return}
+      go.disabled=true;msg.textContent='追加しています…';
+      try{msg.textContent=await addIds(ids);url.value=''}catch(e){msg.textContent='追加に失敗しました: '+(e.message||e)}go.disabled=false};
+    $('vpaste').onclick=async function(){try{url.value=(url.value?url.value+'\n':'')+await navigator.clipboard.readText();if(idsIn(url.value).length)go.click()}catch(e){msg.textContent='貼り付けできませんでした。入力欄を長押しして貼り付けてください。'}};
+    $('vcfgb').onclick=function(){var c=cfg();$('vc-repo').value=c.owner&&c.repo?c.owner+'/'+c.repo:'';$('vc-tok').value=c.token;$('vc-msg').textContent='';d.showModal()};
+    $('vc-save').onclick=async function(){
+      var m=$('vc-msg'),r=$('vc-repo').value.trim().replace(/^https?:\/\/github\.com\//,'').replace(/\.git$/,'').split('/'),tok=$('vc-tok').value.trim();
+      if(r.length<2||!r[0]||!r[1]||!tok){m.textContent='リポジトリとトークンを入力してください。';return}
+      m.textContent='確認しています…';
+      try{var resp=await fetch('https://api.github.com/repos/'+r[0]+'/'+r[1],{headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+tok}});
+        if(!resp.ok){m.textContent='接続できません('+resp.status+')。リポジトリ名とトークンを確認してください。';return}
+        var j=await resp.json();setCfg({owner:r[0],repo:r[1],token:tok});
+        m.textContent='接続できました'+(j.permissions&&j.permissions.push===false?'(ただし書き込み権限がありません。トークンの権限を確認してください)':'')+'。データを読み込みます…';
+        await connect();m.textContent='同期の設定を保存しました。'}catch(e){m.textContent='通信に失敗しました: '+(e.message||e)}};
+    $('vc-off').onclick=async function(){if(!confirm('この端末の同期設定(トークン)を消します。'))return;setCfg({});await connect();$('vc-msg').textContent='同期を解除しました。'};
+  }
+  /* 再生が始まったとき、題名を取得できていない動画に、プレイヤーから届いた題名を入れる */
+  addEventListener('message',function(e){
+    var f=$('pv-f');if(!f||e.source!==f.contentWindow)return;var d;try{d=typeof e.data==='string'?JSON.parse(e.data):e.data}catch(x){return}
+    var vd=d&&d.info&&d.info.videoData;if(!vd||!vd.video_id||!vd.title)return;
+    var v=SP.db.get(vd.video_id);
+    if(v&&/^YouTube動画\(/.test(v.title)){v.title=vd.title;v.ch=vd.author||v.ch;SP.write('videos.json',JSON.stringify(Array.from(SP.db.values()))).then(function(){SP.onTab.col()}).catch(function(){})}});
+
   SP.viewerBoot=function(){
+    ui();
     var pick=$('pick');pick.textContent='📥 データを読み込む';pick.title='PCの videos.json などを、この端末に読み込みます';
     var inp=document.createElement('input');inp.type='file';inp.id='vfile';inp.multiple=true;inp.accept='.json,application/json';inp.hidden=true;document.body.appendChild(inp);
-    var clr=document.createElement('button');clr.id='vclr';clr.type='button';clr.textContent='公開データに戻す';clr.hidden=true;pick.after(clr);
+    var clr=document.createElement('button');clr.id='vclr';clr.type='button';clr.textContent='読み込んだデータを消す';clr.hidden=true;pick.after(clr);
+    var cb=document.createElement('button');cb.type='button';cb.id='vcfgb2';cb.textContent='⚙ 同期設定';cb.onclick=function(){$('vcfgb').click()};pick.after(cb);
     pick.onclick=function(){inp.click()};
+    function kind(x){if(Array.isArray(x)){var f=x[0]||{};return f&&f.id&&f.title?'videos':(f.pid||f.url)&&!f.id?'playlists':x.length?'':'videos'}return x&&typeof x==='object'?'lists':''}
     inp.onchange=async function(){
       var cur=Object.assign({},imp||{}),got=[],bad=0;
-      for(var i=0;i<inp.files.length;i++){
-        try{var x=JSON.parse(await inp.files[i].text()),k=kind(x);if(k){cur[k]=x;got.push(k)}else bad++}catch(e){bad++}
-      }
+      for(var i=0;i<inp.files.length;i++){try{var x=JSON.parse(await inp.files[i].text()),k=kind(x);if(k){cur[k]=x;got.push(k)}else bad++}catch(e){bad++}}
       inp.value='';
       if(!got.length){alert('動画データ(videos.json など)を選んでください。');return}
       cur.at=Date.now();await SP.idb('put','vdata',cur);await connect();
-      var m=$('rmsg');if(m)m.textContent='データを読み込みました('+got.join('・')+')'+(bad?' ／ 読み取れないファイルが'+bad+'件ありました':'');
-    };
-    clr.onclick=async function(){if(!confirm('読み込んだデータを消して、公開データの表示に戻します(視聴済みの記録は残ります)。'))return;await SP.idb('put','vdata',null);await connect()};
-    return connect();
+      var m=$('rmsg');if(m)m.textContent='データを読み込みました('+got.join('・')+')'+(bad?' ／ 読み取れないファイルが'+bad+'件ありました':'');};
+    clr.onclick=async function(){if(!confirm('読み込んだデータを消して、GitHub(公開データ)の表示に戻します。'))return;await SP.idb('put','vdata',null);await connect()};
+    return connect().then(function(){
+      /* YouTubeアプリなどの「共有」から開かれたとき(Android)は、そのURLを追加する */
+      var sp=new URLSearchParams(location.search),ids=idsIn([sp.get('url'),sp.get('text'),sp.get('title')].join(' '));
+      if(ids.length){document.querySelector('#top button[data-t=col]').click();
+        addIds(ids).then(function(t){$('vmsg').textContent=t});
+        try{history.replaceState(null,'',location.pathname+'#col')}catch(e){}}});
   };
 })();
 </script>
