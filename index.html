@@ -975,10 +975,7 @@ html.viewer #vurl{width:100%;margin-top:8px}
 html.viewer #vcfgb2{margin-left:6px}
 html.viewer #vcfg{max-width:min(92vw,520px)}
 html.viewer #vcfg input{width:100%}
-html.viewer #addl,html.viewer #newl,html.viewer #priv,html.viewer #mkpl,html.viewer #rmv,html.viewer #tl,
-html.viewer #rvnew,html.viewer #rren,html.viewer #rdel,html.viewer #rmk,html.viewer #rsplit,html.viewer #rto,html.viewer #rcp,
-html.viewer #rmv2,html.viewer #rnew2,html.viewer #rout,html.viewer #rdelv,html.viewer #rplrow,
-html.viewer #rvlists [data-d],html.viewer #rg [data-g],html.viewer [data-a="del"]{display:none!important}
+
 /* スマホ幅: 2画面構成をやめ、1列でページ全体を縦にスクロールできるようにする
    (内側の枠が overscroll-behavior:contain だと、スワイプがページに伝わらず動かなくなるため解除する) */
 @media (max-width:820px){
@@ -1005,6 +1002,8 @@ html.viewer .st>span:first-child{display:none}
 #app-col #chips{max-height:42vh!important;overflow-y:auto!important;overscroll-behavior:auto}
 .bar{padding-bottom:4px}
 }
+/* YouTubeの再生リスト作成は、連携スクリプトが検出できているときだけ表示する */
+html.viewer:not(.hasbridge) #mkpl,html.viewer:not(.hasbridge) #priv,html.viewer:not(.hasbridge) #rplrow{display:none!important}
 </style>
 </head>
 <body>
@@ -1652,13 +1651,28 @@ $('#mix').onchange=upd;renderChips();upd();render();renderRev();SP.get.lists=fun
 
   /* ---- この端末だけの差分(追加した動画・視聴済み・★・題名の修正) ---- */
   function ov(){var o={};try{o=JSON.parse(LS.getItem(OVK))||{}}catch(e){}
-    return{seen:o.seen||{},fav:o.fav||{},edit:o.edit||{},adds:Array.isArray(o.adds)?o.adds:[]}}
+    return{seen:o.seen||{},fav:o.fav||{},edit:o.edit||{},adds:Array.isArray(o.adds)?o.adds:[],pl:Array.isArray(o.pl)?o.pl:[],del:Array.isArray(o.del)?o.del:[],lists:o.lists||{},ldel:Array.isArray(o.ldel)?o.ldel:[]}}
   function putOv(o){LS.setItem(OVK,JSON.stringify(o))}
-  function pending(o){return o.adds.length+Object.keys(o.seen).length+Object.keys(o.fav).length+Object.keys(o.edit).length}
+  function pendingV(o){return o.adds.length+o.del.length+Object.keys(o.seen).length+Object.keys(o.fav).length+Object.keys(o.edit).length}
+  function pendingL(o){return Object.keys(o.lists).length+o.ldel.length}
+  function pending(o){return pendingV(o)+o.pl.length+pendingL(o)}
+  function applyLists(base,o){
+    var res={};Object.keys(base).forEach(function(k){res[k]=(base[k]||[]).slice()});
+    o.ldel.forEach(function(k){delete res[k]});
+    Object.keys(o.lists).forEach(function(k){
+      var op=o.lists[k],rm={};(op.rm||[]).forEach(function(i){rm[i]=1});
+      var arr=(res[k]||[]).filter(function(i){return !rm[i]}),has={};arr.forEach(function(i){has[i]=1});
+      (op.add||[]).forEach(function(i){if(!has[i]){has[i]=1;arr.push(i)}});res[k]=arr});
+    return res}
+  function plKey(x){return x.pid||x.url||(x.title+'|'+x.date)}
+  function applyPl(list,o){            /* 再生リストの記録: 同じものは置き換え、新しいものは先頭へ */
+    var out=list.slice(),idx={};out.forEach(function(x,i){idx[plKey(x)]=i});
+    o.pl.slice().reverse().forEach(function(p){var k=plKey(p);if(idx[k]!==undefined)out[idx[k]]=p;else{out.unshift(p);for(var q in idx)idx[q]++;idx[k]=0}});
+    return out}
   function applyOv(list,o){
-    var map={},out=[];
-    list.forEach(function(v){map[v.id]=1;out.push(Object.assign({},v))});
-    o.adds.forEach(function(v){if(!map[v.id]){map[v.id]=1;out.push(Object.assign({},v))}});
+    var map={},out=[],dl={};o.del.forEach(function(i){dl[i]=1});
+    list.forEach(function(v){if(dl[v.id])return;map[v.id]=1;out.push(Object.assign({},v))});
+    o.adds.forEach(function(v){if(!map[v.id]&&!dl[v.id]){map[v.id]=1;out.push(Object.assign({},v))}});
     out.forEach(function(v){
       if(o.seen[v.id]!==undefined)v.seen=o.seen[v.id];
       if(o.fav[v.id]!==undefined)v.fav=o.fav[v.id];
@@ -1670,8 +1684,20 @@ $('#mix').onchange=upd;renderChips();upd();render();renderRev();SP.get.lists=fun
     if(has(name))return remote[name];
     if(imp&&imp[k]!==undefined&&imp[k]!==null)return imp[k];
     return name==='lists.json'?{}:[]}
-  function readData(name){var d=baseOf(name);return name==='videos.json'?applyOv(d,ov()):d}
+  function readData(name){var d=baseOf(name);return name==='videos.json'?applyOv(d,ov()):name==='playlists.json'?applyPl(d,ov()):name==='lists.json'?applyLists(d,ov()):d}
   function saveData(name,text){
+    if(name==='playlists.json'){
+      var P=JSON.parse(text),PB={},oo=ov(),ch=[];baseOf('playlists.json').forEach(function(x){PB[plKey(x)]=JSON.stringify(x)});
+      P.forEach(function(x){if(PB[plKey(x)]!==JSON.stringify(x))ch.push(x)});
+      oo.pl=ch;putOv(oo);schedule();return}
+    if(name==='lists.json'){
+      var Ls=JSON.parse(text),LB=baseOf('lists.json'),o3=ov(),ops={},dels=[];
+      Object.keys(LB).forEach(function(k){if(!(k in Ls))dels.push(k)});
+      Object.keys(Ls).forEach(function(k){
+        var cur=Ls[k]||[],b=LB[k]||[],bs={},cs={};b.forEach(function(i){bs[i]=1});cur.forEach(function(i){cs[i]=1});
+        var add=cur.filter(function(i){return !bs[i]}),rm=b.filter(function(i){return !cs[i]});
+        if(add.length||rm.length||!(k in LB))ops[k]={add:add,rm:rm}});
+      o3.lists=ops;o3.ldel=dels;putOv(o3);schedule();return}
     if(name!=='videos.json')throw new Error('閲覧モードでは変更できません');
     var W=JSON.parse(text),B={};baseOf('videos.json').forEach(function(v){B[v.id]=v});
     var o=ov(),seen={},fav={},edit={},adds=[];
@@ -1680,6 +1706,8 @@ $('#mix').onchange=upd;renderChips();upd();render();renderRev();SP.get.lists=fun
       if(!!v.seen!==!!b.seen)seen[v.id]=!!v.seen;
       if(!!v.fav!==!!b.fav)fav[v.id]=!!v.fav;
       if(v.title!==b.title||v.ch!==b.ch)edit[v.id]={title:v.title,ch:v.ch}});
+    var inW={};W.forEach(function(v){inW[v.id]=1});
+    o.del=Object.keys(B).filter(function(i){return !inW[i]});
     o.seen=seen;o.fav=fav;o.edit=edit;o.adds=adds;putOv(o);schedule();
   }
   function vfile(name){return{
@@ -1720,7 +1748,7 @@ $('#mix').onchange=upd;renderChips();upd();render();renderRev();SP.get.lists=fun
     try{
       for(var t=0;t<3;t++){
         var o=ov(),cur=await pull('videos.json');
-        if(!pending(o)&&(cur||!(imp&&imp.videos&&imp.videos.length))){if(cur)remote['videos.json']=cur.data;break}
+        if(!pendingV(o)&&(cur||!(imp&&imp.videos&&imp.videos.length))){if(cur)remote['videos.json']=cur.data;break}
         var out=cur?cur.data:((imp&&imp.videos)||[]);out=applyOv(out,o);
         var res=await push('videos.json',out,cur&&cur.sha,'スマホから動画を更新(追加'+o.adds.length+'件)');
         if(res==='conflict')continue;
@@ -1730,8 +1758,26 @@ $('#mix').onchange=upd;renderChips();upd();render();renderRev();SP.get.lists=fun
         Object.keys(o.seen).forEach(function(k){if(n.seen[k]===o.seen[k])delete n.seen[k]});
         Object.keys(o.fav).forEach(function(k){if(n.fav[k]===o.fav[k])delete n.fav[k]});
         Object.keys(o.edit).forEach(function(k){if(JSON.stringify(n.edit[k])===JSON.stringify(o.edit[k]))delete n.edit[k]});
+        n.del=n.del.filter(function(i){return o.del.indexOf(i)<0});
         putOv(n);break;
       }
+      /* まとめ(lists.json): 手元の「足す・外す」を、GitHub上の最新の内容に重ねて保存する */
+      for(var t3=0;t3<3&&pendingL(ov());t3++){
+        var o4=ov(),cl=await pull('lists.json');
+        var lo=applyLists(cl?cl.data:((imp&&imp.lists)||{}),o4);
+        var rl=await push('lists.json',lo,cl&&cl.sha,'まとめを更新');
+        if(rl==='conflict')continue;
+        remote['lists.json']=lo;var n4=ov();
+        Object.keys(o4.lists).forEach(function(k){if(JSON.stringify(n4.lists[k])===JSON.stringify(o4.lists[k]))delete n4.lists[k]});
+        n4.ldel=n4.ldel.filter(function(k){return o4.ldel.indexOf(k)<0});putOv(n4);break}
+      /* 再生リストの作成記録(playlists.json) */
+      for(var t2=0;t2<3&&ov().pl.length;t2++){
+        var o2=ov(),cp=await pull('playlists.json');
+        var po=applyPl(cp?cp.data:((imp&&imp.playlists)||[]),o2);
+        var rs=await push('playlists.json',po,cp&&cp.sha,'再生リストの記録を更新');
+        if(rs==='conflict')continue;
+        remote['playlists.json']=po;var n2=ov();
+        o2.pl.forEach(function(p){n2.pl=n2.pl.filter(function(x){return JSON.stringify(x)!==JSON.stringify(p)})});putOv(n2);break}
       /* リポジトリにまだ無い まとめ・再生リストは、読み込んだデータから最初の1回だけ作る */
       for(var i=1;i<3;i++){var nm=FILES[i],k=nm.replace('.json','');
         if(!has(nm)&&imp&&imp[k]&&(Array.isArray(imp[k])?imp[k].length:Object.keys(imp[k]).length)){
@@ -1865,6 +1911,10 @@ $('#mix').onchange=upd;renderChips();upd();render();renderRev();SP.get.lists=fun
     dt.innerHTML='<summary>🔎 YouTubeから動画を収集(配信者・ブキ・ルール)</summary>';
     cb.parentNode.insertBefore(dt,cb);dt.appendChild(cb);
   }
+  /* 連携スクリプトが見つかったかどうかを、画面の表示切り替え用の印にする */
+  var bs=document.getElementById('bs');
+  if(bs){var sync=function(){document.documentElement.classList.toggle('hasbridge',/接続済み/.test(bs.textContent))};
+    new MutationObserver(sync).observe(bs,{childList:true,characterData:true,subtree:true});sync()}
   var h=location.hash.slice(1);show(ids.indexOf(h)>=0?h:(SP.viewer?'rev':'col'));
   if(SP.viewer){SP.viewerBoot();return}
   document.getElementById('pick').onclick=async function(){
