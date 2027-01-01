@@ -1011,6 +1011,13 @@ body{overflow-x:hidden}
 #app-col .box,#app-rev .box,#app-col .c,#app-rev .c{overflow-wrap:anywhere}
 #app-col .box select,#app-rev .box select{max-width:100%}
 }
+/* スマホ幅: 選択欄の幅を明示して、ブラウザの違い(Safari など)があっても画面幅に収める */
+@media (max-width:820px){
+#app-col main,#app-rev main,#app-col .box,#app-rev .box,#app-col .row,#app-rev .row{min-width:0;max-width:100%;box-sizing:border-box}
+#app-col .box select,#app-rev .box select{box-sizing:border-box;min-width:0!important;max-width:100%!important;width:auto;flex:1 1 calc(50% - 8px)}
+#fc,#rfc,#tl,#rto,#fl{flex:1 1 100%!important;width:100%!important}
+#app-col .box input:not([type=checkbox]),#app-rev .box input:not([type=checkbox]){box-sizing:border-box;min-width:0;max-width:100%}
+}
 </style>
 </head>
 <body>
@@ -1843,7 +1850,7 @@ $('#mix').onchange=upd;renderChips();upd();render();renderRev();SP.get.lists=fun
     box.innerHTML='<b>動画を追加</b><div class="sub">YouTubeの動画のURLを貼り付けてください(複数OK・1行に1つ)。YouTubeアプリの「共有 → リンクをコピー」で取得できます。</div>'+
       '<textarea id="vurl" rows="3" placeholder="https://youtu.be/..." aria-label="YouTubeのURL"></textarea>'+
       '<div class="row"><button class="btn go" id="vgo" type="button">追加</button><button class="btn" id="vpaste" type="button">📋 貼り付け</button></div>'+
-      '<div class="sub" id="vmsg" role="status" aria-live="polite"></div><div class="sub" id="vsync"></div>'+
+      '<div class="sub" id="vmsg" role="status" aria-live="polite"></div><div class="sub" id="vsync"></div>'+'<div class="sub" style="font-size:11px;opacity:.7">表示バージョン: 2026-12-31 b(古い表示のときは、タブを閉じて開き直してください)</div>'+
       '<div class="row"><button class="btn mini" id="vcfgb" type="button">⚙ 同期設定</button></div>';
     host.insertBefore(box,host.firstChild);
     var d=document.createElement('dialog');d.id='vcfg';d.setAttribute('aria-label','同期設定');
